@@ -244,4 +244,38 @@ export const playwrightProviders: PlaywrightProviderConfig[] = [
       };
     },
   },
+  {
+    name: 'tilion',
+    requiredEnvVars: ['TILION_API_KEY'],
+    session(identity) {
+      const base = (process.env.TILION_BASE_URL?.trim() || 'https://back.tilion.dev').replace(/\/+$/, '');
+      const headers = { Authorization: `Bearer ${requiredEnv('TILION_API_KEY')}`, 'Content-Type': 'application/json' };
+      const metadata: JsonObject = { ...environment('tilion'), runId: identity };
+      let sessionId: string | undefined;
+      return {
+        metadata,
+        // POST /v1/session returns playwright_url, a native Playwright server endpoint.
+        async provision() {
+          const response = await fetch(`${base}/v1/session`, {
+            method: 'POST', headers, body: JSON.stringify({ residential: false }),
+            signal: AbortSignal.timeout(PROVISION_TIMEOUT_MS),
+          });
+          if (!response.ok) throw new Error(`Tilion session create failed (HTTP ${response.status})`);
+          const data = object(await response.json());
+          sessionId = string(data.session_id);
+          metadata.sessionId = sessionId;
+          let endpoint = string(data.playwright_url);
+          if (endpoint.startsWith('ws://') && base.startsWith('https://')) endpoint = 'wss://' + endpoint.slice(5);
+          return { endpoint, headers: {} };
+        },
+        async cleanup() {
+          if (!sessionId) return;
+          const response = await fetch(`${base}/v1/session/${encodeURIComponent(sessionId)}`, {
+            method: 'DELETE', headers, signal: AbortSignal.timeout(CLEANUP_TIMEOUT_MS),
+          });
+          if (!response.ok && response.status !== 404) throw new Error(`Tilion session release failed (HTTP ${response.status})`);
+        },
+      };
+    },
+  },
 ];
